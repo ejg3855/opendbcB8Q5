@@ -2,10 +2,12 @@ import random
 import re
 import unittest
 
-from opendbc.car import DT_CTRL
+from opendbc.can import CANPacker
+from opendbc.car import DT_CTRL, gen_empty_fingerprint
 from opendbc.car.structs import CarParams
 from opendbc.car.volkswagen.carcontroller import HCAMitigation
-from opendbc.car.volkswagen.values import CAR, CarControllerParams as CCP, WMI, match_fw_to_car_fuzzy
+from opendbc.car.volkswagen.interface import CarInterface
+from opendbc.car.volkswagen.values import CAR, CarControllerParams as CCP, VolkswagenFlags, WMI, match_fw_to_car_fuzzy
 from opendbc.car.volkswagen.fingerprints import FW_VERSIONS
 
 Ecu = CarParams.Ecu
@@ -28,6 +30,53 @@ class TestVolkswagenHCAMitigation(unittest.TestCase):
         should_nudge = actuator_value != 0 and frame == self.STUCK_TORQUE_FRAMES
         expected_torque = actuator_value - (1, -1)[actuator_value < 0] if should_nudge else actuator_value
         assert hca_mitigation.update(actuator_value, actuator_value) == expected_torque, f"{frame=}"
+
+class TestVolkswagenMlbNoAcc(unittest.TestCase):
+  PT_MSGS = ("ESP_03", "ESP_01", "ESP_05", "Motor_03", "LWI_01", "LH_EPS_03", "Kombi_01", "BCM", "Airbag_01", "LS_01", "SWA_01")
+  ALT_MSGS = ("TSK_04", "Getriebe_03", "Gateway_05")
+
+  def _run(self, acc, missing=(), cruise_status=1):
+    """Simulate two seconds of traffic, return CarParams and the last CarState"""
+    packer = CANPacker("vw_mlb")
+    msgs = [(m, 0) for m in self.PT_MSGS] + [(m, 1) for m in self.ALT_MSGS] + ([("ACC_02", 2), ("ACC_05", 2)] if acc else [])
+    msgs += [("SWA_01", 2)]
+    msgs = [m for m in msgs if m[0] not in missing]
+    values = {"TSK_04": {"TSK_Status_GRA_ACC_02": cruise_status}, "ACC_02": {"ACC_Wunschgeschw_02": 100}}
+
+    fingerprint = gen_empty_fingerprint()
+    for name, bus in msgs:
+      addr, dat, _ = packer.make_can_msg(name, bus, {})
+      fingerprint[bus][addr] = len(dat)
+
+    CP = CarInterface.get_params(CAR.AUDI_Q5_MK1, fingerprint, [], False, False, False)
+    CI = CarInterface(CP)
+    CS = None
+    for frame in range(200):
+      nanos = (frame + 1) * 10_000_000
+      CS = CI.update([(nanos, [packer.make_can_msg(n, bus, values.get(n, {})) for n, bus in msgs])])
+    return CP, CS
+
+  def test_with_acc(self):
+    CP, CS = self._run(acc=True)
+    assert not CP.flags & VolkswagenFlags.NO_ACC
+    assert CS.canValid
+    self.assertAlmostEqual(CS.cruiseState.speed * 3.6, 100, delta=0.4)
+
+  def test_without_acc(self):
+    for status in range(4):
+      with self.subTest(status=status):
+        CP, CS = self._run(acc=False, cruise_status=status)
+        assert CP.flags & VolkswagenFlags.NO_ACC
+        assert CP.dashcamOnly
+        assert CS.canValid
+        assert CS.cruiseState.speed == 0
+        assert CS.cruiseState.enabled == (status in (1, 2))
+
+  def test_missing_message_still_invalid(self):
+    for name in ("TSK_04", "LS_01", "LH_EPS_03", "Motor_03"):
+      with self.subTest(name=name):
+        assert not self._run(acc=False, missing=(name,))[1].canValid
+
 
 class TestVolkswagenPlatformConfigs(unittest.TestCase):
   def test_spare_part_fw_pattern(self):
