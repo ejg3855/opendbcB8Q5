@@ -44,6 +44,11 @@ class CarInterface(CarInterfaceBase):
       ret.networkLocation = NetworkLocation.gateway
       ret.dashcamOnly = is_release  # Release support needs HCA timeout fix, safety validation, revised J533 harness
 
+      # Conventional cruise cars share a platform with ACC cars, but have no radar to send ACC_01, ACC_05 or ACC_02
+      if 0x103 in fingerprint[0] and not any(msg in fingerprint[bus] for msg in (0x109, 0x10D, 0x30C) for bus in (0, 2)):
+        ret.flags |= VolkswagenFlags.NO_ACC.value
+        ret.dashcamOnly = True
+
     elif ret.flags & VolkswagenFlags.MEB:
       # Set global MEB parameters
       safety_configs = [get_safety_config(structs.CarParams.SafetyModel.volkswagenMeb)]

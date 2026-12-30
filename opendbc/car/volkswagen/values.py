@@ -224,6 +224,7 @@ class VolkswagenFlags(IntFlag):
   ALT_GEAR = 32
   STOCK_KLR_PRESENT = 64
   HAS_BSM = 256  # blind spot monitoring
+  NO_ACC = 512  # conventional cruise only, no ACC radar
 
   # Static flags
   PQ = 2
